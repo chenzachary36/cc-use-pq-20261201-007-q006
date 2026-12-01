@@ -31,6 +31,7 @@ CREATE TABLE IF NOT EXISTS segment (
     gateway TEXT NOT NULL REFERENCES gateway(code),
     cidr TEXT NOT NULL,
     label TEXT NOT NULL,
+    access TEXT,
     active INTEGER NOT NULL DEFAULT 1 CHECK(active IN (0,1))
 ) STRICT;
 CREATE INDEX IF NOT EXISTS segments_at_gateway ON segment(gateway, active, cidr);
@@ -96,6 +97,7 @@ CREATE TABLE IF NOT EXISTS finding (
     observed INTEGER NOT NULL,
     segment TEXT,
     endpoint TEXT,
+    access TEXT,
     code TEXT NOT NULL,
     detail TEXT NOT NULL,
     state TEXT NOT NULL DEFAULT 'open' CHECK(state IN ('open','closed')),
@@ -105,6 +107,22 @@ CREATE TABLE IF NOT EXISTS finding (
 ) STRICT;
 CREATE INDEX IF NOT EXISTS findings_by_state ON finding(state,id);
 CREATE INDEX IF NOT EXISTS findings_by_gateway ON finding(gateway,id);
+
+CREATE TABLE IF NOT EXISTS attribution_pending (
+    gateway TEXT NOT NULL REFERENCES gateway(code),
+    sequence INTEGER NOT NULL,
+    observed INTEGER NOT NULL,
+    actual TEXT NOT NULL CHECK(actual IN ('allow','deny')),
+    flow TEXT NOT NULL,
+    finding_id INTEGER REFERENCES finding(id),
+    state TEXT NOT NULL DEFAULT 'pending' CHECK(state IN ('pending','resolved')),
+    evidence_sequence INTEGER,
+    resolved_at INTEGER,
+    assessment TEXT,
+    PRIMARY KEY(gateway, sequence),
+    FOREIGN KEY(gateway, evidence_sequence) REFERENCES receipt(gateway, sequence)
+) STRICT;
+CREATE INDEX IF NOT EXISTS attribution_by_state ON attribution_pending(gateway, state, sequence);
 
 CREATE TABLE IF NOT EXISTS review (
     release TEXT NOT NULL REFERENCES release(code),

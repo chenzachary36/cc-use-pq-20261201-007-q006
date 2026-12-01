@@ -10,7 +10,8 @@ from pathlib import Path
 from .. import codec as c
 from ..storage import VERSIONS, Storage, unpack
 
-TRACKED_TABLES = ("gateway", "segment", "endpoint", "destination", "release", "deployment", "receipt", "finding", "history", "review", "checkup")
+TRACKED_TABLES = ("gateway", "segment", "endpoint", "destination", "release", "deployment", "receipt", "finding",
+                  "attribution_pending", "history", "review", "checkup")
 
 
 def verify(db: sqlite3.Connection) -> dict:

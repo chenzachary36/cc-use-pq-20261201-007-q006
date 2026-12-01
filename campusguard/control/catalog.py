@@ -12,6 +12,7 @@ def provision(tx: Tx, raw, keys: dict[str, bytes]) -> dict:
         }), 0, 30),
         "segments": c.many(lambda value: c.object_of(value, {
             "code": c.identifier, "gateway": c.identifier, "cidr": c.network, "label": c.text(80),
+            "access": c.Optional(c.nullable(c.identifier), None),
         }), 0, 100),
         "endpoints": c.many(lambda value: value, 0, 80),
     })

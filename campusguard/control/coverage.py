@@ -18,7 +18,8 @@ def policy_intervals(tx: Tx, gateway: str, start: int, end: int):
     )
 
 
-def confirmed_coverage(tx: Tx, code: str, start: int, end: int, *, endpoint: str | None, segment: str | None) -> dict:
+def confirmed_coverage(tx: Tx, code: str, start: int, end: int, *, endpoint: str | None, segment: str | None,
+                       access: str | None = None) -> dict:
     inventory.gateway_record(tx, code)
     c.span(start, end, maximum=policy.RULE_WINDOW)
     if end > tx.now:
@@ -29,6 +30,8 @@ def confirmed_coverage(tx: Tx, code: str, start: int, end: int, *, endpoint: str
         item = inventory.segment_record(tx, segment)
         if item["gateway"] != code:
             raise c.Rejected("outside_gateway", "网段不属于此网关")
+        if access is not None and item["access"] != access:
+            raise c.Rejected("outside_access", "网段不属于该接入归属")
     configurations = []
     grants = []
     for row in policy_intervals(tx, code, start, end):
@@ -41,16 +44,20 @@ def confirmed_coverage(tx: Tx, code: str, start: int, end: int, *, endpoint: str
             continue
         generation = row["generation"]
         configurations.append({"from": bounded[0], "until": bounded[1], "generation": generation, "release": row["release"]})
+        scope_access = {item["code"]: item.get("access") for item in manifest["segments"]}
         for item in manifest["rules"]:
             if endpoint is not None and item["endpoint"] != endpoint:
                 continue
             if segment is not None and item["segment"] != segment:
                 continue
+            if access is not None and scope_access.get(item["segment"]) != access:
+                continue
             scope = clipped(bounded[0], bounded[1], item["from"], item["until"])
             if scope:
                 grants.append({
                     "generation": generation, "from": scope[0], "until": scope[1],
-                    "segment": item["segment"], "endpoint": item["endpoint"], "revision": item["revision"],
+                    "segment": item["segment"], "access": scope_access.get(item["segment"]),
+                    "endpoint": item["endpoint"], "revision": item["revision"],
                 })
     return {
         "gateway": code, "from": start, "until": end,

@@ -54,6 +54,30 @@ def readiness(tx: Tx, node, spec: dict, proposed: dict, name: str) -> list[str]:
     return reasons
 
 
+def segment_map(bundle: dict) -> dict:
+    return {row["code"]: {"cidr": row["cidr"], "access": row.get("access")} for row in bundle["segments"]}
+
+
+def segment_changes(old: dict, target: dict) -> list[dict]:
+    existing = segment_map(old)
+    candidate = segment_map(target)
+    changes = []
+    for code in sorted(set(existing) | set(candidate)):
+        if existing.get(code) == candidate.get(code):
+            continue
+        if code not in candidate:
+            state = "removed"
+        elif code not in existing:
+            state = "added"
+        else:
+            state = "changed"
+        changes.append({
+            "segment": code, "state": state,
+            "current": existing.get(code), "proposed": candidate.get(code),
+        })
+    return changes
+
+
 def release_diff(tx: Tx, name: str) -> dict:
     saved = releases.release_view(releases.release_record(tx, name))
     items = []
@@ -67,6 +91,7 @@ def release_diff(tx: Tx, name: str) -> dict:
         items.append({
             "gateway": code, "current_generation": node["active_plan"] or 0,
             "needs_reconcile": scope["needs_reconcile"], "changes": compare(active, proposed),
+            "segment_changes": segment_changes(active, proposed),
             "added_segments": sorted(new_segments - old_segments),
             "removed_segments": sorted(old_segments - new_segments),
             "blocking_reasons": readiness(tx, node, saved, proposed, name),

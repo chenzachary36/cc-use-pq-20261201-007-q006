@@ -7,7 +7,7 @@ from pathlib import Path
 
 from . import codec as c
 
-VERSIONS = {"control": 4101, "gateway": 4201}
+VERSIONS = {"control": 4102, "gateway": 4201}
 
 
 @dataclass(frozen=True)

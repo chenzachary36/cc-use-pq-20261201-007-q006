@@ -32,11 +32,15 @@ python3 -m campusguard gateway --db local/north.sqlite enroll north-edge --key l
 ```
 
 1. `control draft` 接受 `release`、`note`、`targets`、`from`、`until` 和 `grants`。许可含 `segment`、`endpoint`、`from` 和 `until`。时间为 UTC Unix 秒，含起点，到终点即失效。策略最长七天，空许可清单表示默认全部拒绝。目录中端点的地址、端口和指纹列表是明确允许集合。
-2. `preview` 返回与当前确认策略相比增加、减少和变更的许可，`probe` 可用 `at` 和 `flow` 的数组比对具体通讯。每个网关先用 `review` 取得待复核摘要，再用 `approve` 导入 `release`、`gateway`、`approval_digest`、`reviewer` 和 `rationale`。父策略或目录发生变化时重新检查，不沿用过期复核。下发前可收回复核。
-3. `schedule` 为已复核策略安排下发。如果指定多个网关，同一次排程整体成功或回退。每台网关同一时刻允许一项未确认交付。用 `exchange send-plan` 导出，用 `exchange take-plan` 收取。新代际在网关应用时立即接替父策略，尚未到新策略起点时会拒绝通讯。签收失败或超期拒绝不改变已应用代际。
-4. 在网关用 `sample` 批量裁决带 `source`、`address`、`port`、`host`、`transport`、`tls_verified` 和 `pin` 的本地通讯元数据。实际执行组件可用 `record` 提供 `flow` 和 `actual` 对象。策略拒绝未知网段、非 TLS 通讯、未核验握手和证书指纹不符的会话。用 `hold` 暂停本地放行，下一次成功应用新代际后恢复。
-5. 用 `exchange send-reports`、`take-reports`、`take-confirmation` 交付报文。报文按连续序号正常收录，相同签名报文重送得到相同的收录凭证。控制端如已收录但尚未写出回执文件，只需重新交付原转包。每个文件名绑定网关和序号范围，已有不同内容不覆盖。也可用 `gateway outbox`、`control upload`、`gateway confirm` 直接交接 JSON。
-6. 接管人员可查 `delivery-chain`、`fleet`、`coverage`、`arrivals` 和 `triage`。正处置中的异常会按优先级显示。查到异常后可登记复核及关闭，关闭记录不清除网关策略差异。覆盖统计来自已确认策略和时间窗，通讯证据是否完整应另查收录进度。
+2. `catalog-import` 的网段可带 `access`（接入归属）。同一网关只在两段都登记了不同 `access` 时才接受地址重叠；未登记归属的重叠仍按原规则拒绝。已在册的网段可以在原地址上补登记或修订 `access`，变更记入操作流水。`preview` 的 `segment_changes` 会显示这类分组变更。
+3. `preview` 返回与当前确认策略相比增加、减少和变更的许可，`probe` 可用 `at` 和 `flow` 的数组比对具体通讯。每个网关先用 `review` 取得待复核摘要，再用 `approve` 导入 `release`、`gateway`、`approval_digest`、`reviewer` 和 `rationale`。父策略或目录发生变化时重新检查，不沿用过期复核。下发前可收回复核。
+4. `schedule` 为已复核策略安排下发。如果指定多个网关，同一次排程整体成功或回退。每台网关同一时刻允许一项未确认交付。用 `exchange send-plan` 导出，用 `exchange take-plan` 收取。新代际在网关应用时立即接替父策略，尚未到新策略起点时会拒绝通讯。签收失败或超期拒绝不改变已应用代际。
+5. 在网关用 `sample` 批量裁决带 `source`、`address`、`port`、`host`、`transport`、`tls_verified`、`pin` 和可选 `access` 的本地通讯元数据。实际执行组件可用 `record` 提供 `flow` 和 `actual` 对象。`access` 是接入侧给出的可信隔离归属，必须与已安装策略中登记的归属一致；未登记的归属按 `unknown_access` 拒绝，登记过但不含该源地址按 `access_mismatch` 拒绝。策略拒绝未知网段、非 TLS 通讯、未核验握手和证书指纹不符的会话。用 `hold` 暂停本地放行，下一次成功应用新代际后恢复。
+6. 旧采集端只带源地址：只有当已安装清单中该地址只落在一个网段时才推断归属继续兼容；同一地址出现在多个网段时返回 `attribution_unresolved`，不猜测、不放行。
+7. 用 `exchange send-reports`、`take-reports`、`take-confirmation` 交付报文。报文按连续序号正常收录，相同签名报文重送得到相同的收录凭证。控制端如已收录但尚未写出回执文件，只需重新交付原转包。每个文件名绑定网关和序号范围，已有不同内容不覆盖。也可用 `gateway outbox`、`control upload`、`gateway confirm` 直接交接 JSON。
+8. 接管人员可查 `delivery-chain`、`fleet`、`coverage`、`arrivals` 和 `triage`。`triage` 卡片带 `class`（该通讯的可信接入归属）和 `verify`。当时的通讯缺归属且无法唯一认定时，记录列为 `attribution_pending`，`class` 为空且不按实际放行分摊给任何班级；`--access` 只筛选已归班的记录。`coverage --access` 可按归属查看已确认范围。正处置中的异常会按优先级显示。查到异常后可登记复核及关闭，关闭记录不清除网关策略差异。覆盖统计来自已确认策略和时间窗，通讯证据是否完整应另查收录进度。
+9. 后来送达的可信接入证据（同一源地址、目的端，带 `access` 的通讯报文）会关联到待核实记录：原记录的观察时刻、源前缀、目的端、当时实际裁决和当时生效代际保持不变，另附该时段按此归属可以确认的期望裁决与范围。`evidence-detail` 和 `triage` 卡片中的 `late_evidence` 可查关联序号；关联写入操作流水。迟到的证据不补造放行，也不改写原来的例外类别。
+
 
 ## 存档与状态核对
 

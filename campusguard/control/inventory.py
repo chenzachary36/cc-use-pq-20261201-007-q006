@@ -54,30 +54,47 @@ def segment_record(tx: Tx, code: str):
 
 
 def gateway_segments(tx: Tx, code: str) -> list[dict]:
-    return [dict(row) for row in tx.rows(
-        "SELECT code,cidr FROM segment WHERE gateway=? AND active=1 ORDER BY code", (code,),
+    return [{"code": row["code"], "cidr": row["cidr"], "access": row["access"]} for row in tx.rows(
+        "SELECT code,cidr,access FROM segment WHERE gateway=? AND active=1 ORDER BY code", (code,),
     )]
 
 
 def register_segment(tx: Tx, raw: dict) -> dict:
-    item = c.object_of(raw, {"code": c.identifier, "gateway": c.identifier, "cidr": c.network, "label": c.text(80)})
+    item = c.object_of(raw, {
+        "code": c.identifier, "gateway": c.identifier, "cidr": c.network,
+        "label": c.text(80), "access": c.Optional(c.nullable(c.identifier), None),
+    })
     parent = gateway_record(tx, item["gateway"])
     if not parent["active"]:
         raise c.Rejected("gateway_retired", "停用网关不能加入网段")
     row = tx.one("SELECT * FROM segment WHERE code=?", (item["code"],))
     if row:
-        if any(row[name] != value for name, value in item.items()):
-            raise c.Rejected("segment_conflict", "网段编号已有不同登记，需使用独立新编号")
-        return dict(row)
+        differing = {name for name, value in item.items() if row[name] != value}
+        if not differing:
+            return dict(row)
+        # 接入归属是可以在原地址上补登记的分组信息：兼容旧布局时只改归属。
+        if differing == {"access"}:
+            tx.run("UPDATE segment SET access=? WHERE code=?", (item["access"], item["code"]))
+            ledger.write(tx, "segment_access_changed", item["code"], {
+                "gateway": item["gateway"], "prior": row["access"], "access": item["access"],
+            })
+            return dict(segment_record(tx, item["code"]))
+        raise c.Rejected("segment_conflict", "网段编号已有不同登记，需使用独立新编号")
     existing = gateway_segments(tx, item["gateway"])
     if len(existing) >= MAX_SEGMENTS:
         raise c.Rejected("capacity", "网关登记的活动网段达到上限")
     proposed = ipaddress.ip_network(item["cidr"])
-    if any(proposed.overlaps(ipaddress.ip_network(entry["cidr"])) for entry in existing):
-        raise c.Rejected("overlapping_segments", "同一网关的网段不能重叠")
-    tx.run("INSERT INTO segment(code,gateway,cidr,label) VALUES (?,?,?,?)",
-           (item["code"], item["gateway"], item["cidr"], item["label"]))
-    ledger.write(tx, "segment_registered", item["code"], {"gateway": item["gateway"], "cidr": item["cidr"]})
+    for entry in existing:
+        if not proposed.overlaps(ipaddress.ip_network(entry["cidr"])):
+            continue
+        # 同一网关内，只有登记了不同接入归属的网段才可共享地址。
+        if item["access"] is None or entry["access"] is None or item["access"] == entry["access"]:
+            raise c.Rejected("overlapping_segments", "同一网关的网段不能重叠")
+    tx.run("INSERT INTO segment(code,gateway,cidr,label,access) VALUES (?,?,?,?,?)",
+           (item["code"], item["gateway"], item["cidr"], item["label"], item["access"]))
+    ledger.write(tx, "segment_registered", item["code"], {
+        "gateway": item["gateway"], "cidr": item["cidr"], "access": item["access"],
+    })
     return dict(segment_record(tx, item["code"]))
 
 

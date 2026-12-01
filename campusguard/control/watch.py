@@ -45,6 +45,21 @@ def last_heartbeat(tx: Tx, code: str):
     }
 
 
+def installed_access_layout(plan) -> dict | None:
+    if plan is None:
+        return None
+    body = unpack(plan["body"])
+    return {row["code"]: row.get("access") for row in body["segments"]}
+
+
+def access_layout(tx: Tx, node, plan) -> str:
+    approved = installed_access_layout(plan)
+    if approved is None:
+        return "not_confirmed"
+    directory = {row["code"]: row["access"] for row in inventory.gateway_segments(tx, node["code"])}
+    return "approved_grouping" if approved == directory else "directory_ahead"
+
+
 def health_row(tx: Tx, node) -> dict:
     code = node["code"]
     current = releases.deployment(tx, code, node["active_plan"]) if node["active_plan"] else None
@@ -78,6 +93,7 @@ def health_row(tx: Tx, node) -> dict:
         "state": state,
         "active_generation": node["active_plan"] or 0,
         "confirmed_window": timing,
+        "access_layout": access_layout(tx, node, current),
         "pending_generation": queued["generation"] if queued else None,
         "pending_status": pending,
         "last_heartbeat": heartbeat,
@@ -137,11 +153,21 @@ def explain(tx: Tx, code: str, sequence: int) -> dict:
             "recorded_at": row["received_at"],
         }
     findings = tx.rows("SELECT id,code,state,detail FROM finding WHERE gateway=? AND sequence=? ORDER BY id", (code, sequence))
-    return {
+    linked = tx.one(
+        "SELECT a.sequence,a.state,a.assessment FROM attribution_pending a WHERE a.gateway=? AND a.evidence_sequence=?",
+        (code, sequence),
+    )
+    answer = {
         "sequence": sequence, "kind": row["kind"], "observed_at": row["claimed_at"],
         "recorded_at": row["received_at"], "outcome": response["state"],
         "findings": [{**dict(finding), "detail": unpack(finding["detail"])} for finding in findings],
     }
+    if linked is not None:
+        answer["attribution_evidence"] = {
+            "origin_sequence": linked["sequence"], "state": linked["state"],
+            "assessment": unpack(linked["assessment"]) if linked["assessment"] else None,
+        }
+    return answer
 
 
 

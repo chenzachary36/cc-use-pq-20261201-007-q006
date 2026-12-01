@@ -10,11 +10,12 @@ from . import inventory, ledger, releases
 FUTURE_TOLERANCE = 30
 
 
-def add_finding(tx: Tx, event: dict, code: str, detail: dict, *, segment=None, endpoint=None) -> int:
+def add_finding(tx: Tx, event: dict, code: str, detail: dict, *, segment=None, endpoint=None, access=None) -> int:
     return tx.run(
-        "INSERT INTO finding(gateway,sequence,epoch,observed,segment,endpoint,code,detail) VALUES (?,?,?,?,?,?,?,?)",
+        "INSERT INTO finding(gateway,sequence,epoch,observed,segment,endpoint,access,code,detail) "
+        "VALUES (?,?,?,?,?,?,?,?,?)",
         (event["gateway"], event["sequence"], event["generation"] or None, event["at"], segment, endpoint,
-         code, c.dump(detail)),
+         access, code, c.dump(detail)),
     ).lastrowid
 
 
@@ -59,9 +60,113 @@ def classify_heartbeat(tx: Tx, gateway, event: dict) -> dict:
     return {"state": "drift" if drift else event["state"], "finding": finding}
 
 
+def resolve_pending(tx: Tx, gateway, receipt: dict, event: dict) -> dict | None:
+    """
+    迟到的可信接入证据只用于缩小当时可以确认的范围。
+    原记录的观察条件、当时是否放行和当时所用策略都保持不变。
+    """
+    if receipt["kind"] != "flow" or event is None or event["flow"].get("access") is None:
+        return None
+    candidates = tx.rows(
+        "SELECT * FROM attribution_pending WHERE gateway=? AND state='pending' AND evidence_sequence IS NULL "
+        "ORDER BY sequence",
+        (gateway["code"],),
+    )
+    at = event["at"]
+    access = event["flow"]["access"]
+    for origin in candidates:
+        if not origin["observed"] <= at < origin["observed"] + policy.RULE_WINDOW:
+            continue
+        original = unpack(origin["flow"])
+        same = (
+            original["source"] == event["flow"]["source"]
+            and original["address"] == event["flow"]["address"]
+            and original["port"] == event["flow"]["port"]
+            and original["host"] == event["flow"]["host"]
+            and original["transport"] == event["flow"]["transport"]
+        )
+        if not same:
+            continue
+        plan = policy_at(tx, gateway["code"], origin["observed"])
+        if plan is None:
+            continue
+        reconstructed = {**original, "access": access}
+        decision = policy.CompiledPolicy(unpack(plan["body"])).decide(reconstructed, origin["observed"])
+        if decision.attribution != "supplied" or decision.segment is None:
+            # 证据里的归属未在该时段策略中登记，无法据此缩小范围。
+            continue
+        extent = flow_extent({"flow": original, "actual": origin["actual"]})
+        assessment = {
+            "finding_id": origin["finding_id"],
+            "scope": "resolved_by_late_access_evidence",
+            "origin": {
+                "observed_at": origin["observed"], "actual": origin["actual"], **extent,
+            },
+            "evidence": {
+                "sequence": receipt["sequence"], "observed_at": at,
+                "access": access, "attribution": decision.attribution,
+                "segment": decision.segment,
+            },
+            "contemporaneous": {
+                "expected_generation": plan["generation"],
+                "expected": "allow" if decision.allow else "deny", "reason": decision.reason,
+                "endpoint": decision.endpoint, "revision": decision.revision,
+                "segment": decision.segment, "access": decision.access,
+            },
+        }
+        tx.run(
+            "UPDATE attribution_pending SET state='resolved',evidence_sequence=?,resolved_at=?,assessment=? "
+            "WHERE gateway=? AND sequence=?",
+            (receipt["sequence"], tx.now, c.dump(assessment), gateway["code"], origin["sequence"]),
+        )
+        current = unpack(tx.one("SELECT detail FROM finding WHERE id=?", (origin["finding_id"],))["detail"])
+        current["late_evidence"] = {
+            "sequence": receipt["sequence"], "access": access,
+            "attribution": decision.attribution,
+            "expected": assessment["contemporaneous"]["expected"],
+            "scope": assessment["contemporaneous"]["segment"],
+        }
+        tx.run("UPDATE finding SET detail=? WHERE id=?", (c.dump(current), origin["finding_id"]))
+        ledger.write(tx, "attribution_evidence_linked", gateway["code"], {
+            "finding": origin["finding_id"], "origin_sequence": origin["sequence"],
+            "evidence_sequence": receipt["sequence"],
+        })
+        return assessment
+    return None
+
+
 def masked_source(address: str) -> str:
     parsed = ipaddress.ip_address(address)
     return str(ipaddress.ip_network((parsed, 24 if parsed.version == 4 else 64), strict=False))
+
+
+def context_payload(event: dict, decision, *, expected_generation: int, source_prefix: str) -> dict:
+    flow = event["flow"]
+    return {
+        "actual": event["actual"], "expected": "allow" if decision.allow else "deny",
+        "expected_generation": expected_generation, "reason": decision.reason,
+        "segment": decision.segment, "access": decision.access, "attribution": decision.attribution,
+        "source_prefix": source_prefix,
+        "target_address": flow["address"], "target_port": flow["port"], "transport": flow["transport"],
+    }
+
+
+def flow_extent(event: dict) -> dict:
+    # 记录当时的观察条件：源前缀、目的端以及是否随报文带有可信接入归属。
+    flow = event["flow"]
+    return {
+        "source_prefix": masked_source(flow["source"]),
+        "target_address": flow["address"], "target_port": flow["port"],
+        "host": flow["host"], "transport": flow["transport"],
+        "access_provided": flow.get("access"),
+    }
+
+
+def mark_attribution_pending(tx: Tx, gateway, event: dict, finding: int) -> None:
+    tx.run(
+        "INSERT INTO attribution_pending(gateway,sequence,observed,actual,flow,finding_id) VALUES (?,?,?,?,?,?)",
+        (gateway["code"], event["sequence"], event["at"], event["actual"], c.dump(event["flow"]), finding),
+    )
 
 
 def classify_flow(tx: Tx, gateway, event: dict) -> dict:
@@ -75,21 +180,29 @@ def classify_flow(tx: Tx, gateway, event: dict) -> dict:
         evaluator = policy.CompiledPolicy(unpack(expected["body"]))
         decision = evaluator.decide(event["flow"], at)
     actual_allow = event["actual"] == "allow"
-    unexpected = decision.allow != actual_allow
     findings = []
-    payload = {
-        "actual": event["actual"], "expected": "allow" if decision.allow else "deny",
-        "expected_generation": expected["generation"] if expected else 0, "reason": decision.reason,
-        "source_prefix": masked_source(event["flow"]["source"]),
-        "target_port": event["flow"]["port"], "transport": event["flow"]["transport"],
-    }
+    pending = decision.pending
+    payload = context_payload(
+        event, decision, expected_generation=expected["generation"] if expected else 0,
+        source_prefix=masked_source(event["flow"]["source"]),
+    )
     if drift:
-        findings.append(add_finding(tx, event, "policy_drift", payload, segment=decision.segment, endpoint=decision.endpoint))
-    if unexpected:
-        kind = "unexpected_allow" if actual_allow else "unexpected_deny"
-        findings.append(add_finding(tx, event, kind, payload, segment=decision.segment, endpoint=decision.endpoint))
+        findings.append(add_finding(tx, event, "policy_drift", payload, segment=decision.segment,
+                                    endpoint=decision.endpoint, access=decision.access))
+    if pending:
+        # 当时缺可信隔离归属且无法唯一认领：不按实际放行分摊，单独列为待核实。
+        finding = add_finding(tx, event, "attribution_pending", payload,
+                              segment=decision.segment, endpoint=decision.endpoint, access=None)
+        findings.append(finding)
+        mark_attribution_pending(tx, gateway, event, finding)
+    else:
+        unexpected = decision.allow != actual_allow
+        if unexpected:
+            kind = "unexpected_allow" if actual_allow else "unexpected_deny"
+            findings.append(add_finding(tx, event, kind, payload, segment=decision.segment,
+                                        endpoint=decision.endpoint, access=decision.access))
     return {
-        "state": "finding" if findings else "consistent",
+        "state": "pending" if pending else ("finding" if findings else "consistent"),
         "expected": decision.payload(), "actual": event["actual"], "findings": findings,
     }
 
@@ -139,6 +252,12 @@ def receive_batch(tx: Tx, code: str, payload: object, key: bytes) -> dict:
                (code, event["sequence"], event["at"], tx.now, fingerprint, event["kind"], c.dump(answer)))
         tx.run("UPDATE gateway SET stream_head=?,last_observed=max(last_observed,?) WHERE code=?",
                (event["sequence"], event["at"], code))
+        if event["kind"] == "flow":
+            linked = resolve_pending(tx, gateway, answer, event)
+            if linked is not None:
+                answer["late_evidence"] = linked
+                tx.run("UPDATE receipt SET response=? WHERE gateway=? AND sequence=?",
+                       (c.dump(answer), code, event["sequence"]))
         items.append(answer)
     confirmation = wire.send({
         "kind": "upload_confirmation", "gateway": code,

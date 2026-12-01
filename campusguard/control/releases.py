@@ -55,7 +55,7 @@ def draft(tx: Tx, raw: dict) -> dict:
             {**grant, "target": endpoint["target"], "revision": endpoint["revision"]},
         )
     for bundle in live.values():
-        policy.check_rules(bundle["rules"])
+        policy.check_rules(bundle["rules"], bundle["segments"])
     spec = {
         "note": request["note"],
         "from": request["from"],
