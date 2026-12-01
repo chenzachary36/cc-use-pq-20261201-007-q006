@@ -1,0 +1,35 @@
+{
+  "gateways": [
+    {"code": "north-edge", "site": "north-school", "label": "北校区实训网关"},
+    {"code": "south-edge", "site": "south-school", "label": "南校区实训网关"}
+  ],
+  "segments": [
+    {"code": "north-lab", "gateway": "north-edge", "cidr": "192.0.2.0/26", "label": "北校区样例实训网"},
+    {"code": "south-lab", "gateway": "south-edge", "cidr": "192.0.2.64/26", "label": "南校区样例实训网"},
+    {"code": "north-v6", "gateway": "north-edge", "cidr": "2001:db8:10::/64", "label": "北校区 IPv6 实训网"}
+  ],
+  "endpoints": [
+    {
+      "code": "render-service",
+      "label": "校企训练计算端点",
+      "expected": 0,
+      "target": {
+        "host": "compute.training.example",
+        "addresses": ["198.51.100.16", "2001:db8:20::7"],
+        "ports": [443, 8443],
+        "pins": ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]
+      }
+    },
+    {
+      "code": "course-files",
+      "label": "校企课程资料",
+      "expected": 0,
+      "target": {
+        "host": "files.training.example",
+        "addresses": ["198.51.100.17"],
+        "ports": [443],
+        "pins": ["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]
+      }
+    }
+  ]
+}
